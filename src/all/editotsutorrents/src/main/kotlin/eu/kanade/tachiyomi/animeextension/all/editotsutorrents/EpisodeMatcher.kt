@@ -8,6 +8,9 @@ package eu.kanade.tachiyomi.animeextension.all.editotsutorrents
  * animetosho.net's anidb tags are not trusted on their own: it tags other seasons, recut
  * editions (Director's Cut, Shin Henshuu-ban) and spin-offs with the first season's ids
  * (recorded in the Re:ZERO fixtures). So every row's name must also agree with the episode.
+ *
+ * Names are judged whole: in a release name " / " separates alternate titles. For a path inside
+ * a torrent, pass only its file name ([pickFile] does).
  */
 object EpisodeMatcher {
     sealed interface Numbering {
@@ -47,8 +50,7 @@ object EpisodeMatcher {
     /** what may follow the entry's title in a release name before the numbers start */
     private val TITLE_TAIL_OK = Regex("""^(?:s\d{1,2}|season\d{1,2}|\d{1,2}(?:st|nd|rd|th)season|(?:19|20)\d\d|tv|part\d|cour\d)*$""")
 
-    fun numbering(name: String): Numbering {
-        val n = name.substringAfterLast('/')
+    fun numbering(n: String): Numbering {
         SXXEYY_RANGE.find(n)?.let { m ->
             val (s, a, b) = m.destructured
             if (a.toInt() < b.toInt()) return Numbering.Range(a.toInt(), b.toInt(), s.toInt())
@@ -114,23 +116,25 @@ object EpisodeMatcher {
      * and series titles that continue past this entry's title ("... Isekai Seikatsu Hyouketsu no
      * Kizuna", "ReZero kara Hajimeru Break Time"). With [requireTitle] (title-search sources
      * that have no anidb id) the name must also start with one of the entry's titles.
+     * Of several alternate titles ("A / B - 02") one has to be the entry's and none may continue
+     * past it; the others can be titles the entry doesn't list.
      */
     fun rejectReason(name: String, ep: EpisodeRef, requireTitle: Boolean): String? {
-        val n = name.substringAfterLast('/')
-        if (PART_SPLIT.any { it.containsMatchIn(n) }) return "split episode"
+        if (PART_SPLIT.any { it.containsMatchIn(name) }) return "split episode"
         for (w in EDITION_WORDS) {
-            val m = w.find(n) ?: continue
+            val m = w.find(name) ?: continue
             if (ep.titles.none { it.contains(Titles.key(m.value)) }) return "edition: ${m.value}"
         }
         if (ep.titles.isEmpty()) return null
-        val series = Titles.key(seriesPart(n))
+        val series = name.split(ALT_TITLE).map { Titles.key(seriesPart(it)) }.filter { it.isNotEmpty() }
         if (series.isEmpty()) return if (requireTitle) "no title" else null
-        val best = ep.titles.firstOrNull { series.startsWith(it) }
-            ?: return if (requireTitle) "other title" else null
-        val tail = series.removePrefix(best)
-        return if (TITLE_TAIL_OK.matches(tail)) null else "title continues: $tail"
+        val tails = series.mapNotNull { key -> ep.titles.firstOrNull(key::startsWith)?.let(key::removePrefix) }
+        if (tails.isEmpty()) return if (requireTitle) "other title" else null
+        return tails.firstOrNull { !TITLE_TAIL_OK.matches(it) }?.let { "title continues: $it" }
     }
 
+    /** between alternate titles; a slash without spaces belongs to a title ("Fate/stay night") */
+    private val ALT_TITLE = Regex("""\s+/\s+""")
     private val GROUP_PREFIX = Regex("""^\s*(?:\[[^\]]*]\s*)+""")
     private val NUMBER_MARKERS = listOf(SXXEYY_RANGE, SXXEYY, BRACKET_RANGE, DASH_RANGE, DASH_EP, EP_WORD, SEASON_ONLY, SEASON_WORD)
 
@@ -156,12 +160,12 @@ object EpisodeMatcher {
     fun pickFile(files: List<TorrentFile>, ep: EpisodeRef, rowIsThisEpisode: Boolean): TorrentFile? {
         val videos = files.filter { !it.isPad && isVideo(it.path) }
         if (videos.isEmpty()) return null
-        val matching = videos.filter { isEpisode(it.path, ep) && rejectReason(it.path, ep, requireTitle = false) == null }
+        val matching = videos.filter { isEpisode(it.name, ep) && rejectReason(it.name, ep, requireTitle = false) == null }
         if (matching.isNotEmpty()) return matching.maxBy { it.size }
         // a torrent tagged with this episode whose only video has no number in its name.
         // (animetosho tags some whole-season batches with the first episode's eid, so never
         // guess among several videos.)
         val only = videos.singleOrNull() ?: return null
-        return if (rowIsThisEpisode && !contradicts(only.path, ep) && rejectReason(only.path, ep, false) == null) only else null
+        return if (rowIsThisEpisode && !contradicts(only.name, ep) && rejectReason(only.name, ep, false) == null) only else null
     }
 }

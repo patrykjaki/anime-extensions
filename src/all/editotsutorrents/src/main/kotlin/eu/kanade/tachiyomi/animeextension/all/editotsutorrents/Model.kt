@@ -89,7 +89,10 @@ data class TorrentRow(
 )
 
 /** A file inside a torrent; [index] is the position in the info dict file list (libtorrent file index). */
-data class TorrentFile(val index: Int, val path: String, val size: Long, val isPad: Boolean)
+data class TorrentFile(val index: Int, val path: String, val size: Long, val isPad: Boolean) {
+    /** the file's own name, without its folders */
+    val name: String get() = path.substringAfterLast('/')
+}
 
 /** A row resolved to one playable file. */
 data class Pick(
